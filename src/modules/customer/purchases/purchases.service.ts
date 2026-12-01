@@ -7,8 +7,8 @@ import {
 } from "../../../common/errors/app-error.js";
 import { getPaymentConfig } from "../../../config/payment.config.js";
 import {
-  LocalPaymentProvider,
-  StripePaymentProvider,
+  createPaymentProvider,
+  isLocalPaymentAllowed,
   type PaymentIntent,
   type PaymentProvider
 } from "../../../infrastructure/external/stripe/stripe-provider.js";
@@ -117,10 +117,7 @@ export class PurchasesService {
 
   public constructor(paymentProvider?: PaymentProvider) {
     this.payments =
-      paymentProvider ??
-      (getPaymentConfig().stripeSecretKey
-        ? new StripePaymentProvider()
-        : new LocalPaymentProvider());
+      paymentProvider ?? createPaymentProvider();
   }
 
   public paymentConfig() {
@@ -597,8 +594,16 @@ export class PurchasesService {
     if (!paymentIntentId) {
       throw new ConflictError("Create a payment intent before confirming payment.");
     }
-    if (stringValue(order.data.paymentProvider) === "stripe") {
+    const paymentProvider = stringValue(order.data.paymentProvider);
+    if (paymentProvider === "stripe") {
       throw new ConflictError("Stripe card payments are confirmed by Stripe webhook after the frontend confirms the card.");
+    }
+    if (paymentProvider !== "local" || !paymentIntentId.startsWith("local_") || !isLocalPaymentAllowed()) {
+      throw new ConflictError("This payment cannot be confirmed by the client. It is confirmed by the payment provider webhook.");
+    }
+    const orderPaymentIntentId = stringValue(order.data.paymentIntentId);
+    if (orderPaymentIntentId && orderPaymentIntentId !== paymentIntentId) {
+      throw new ConflictError("Payment intent does not belong to this order.");
     }
     const listingId = stringValue(order.data.listingId);
     if (!listingId) {

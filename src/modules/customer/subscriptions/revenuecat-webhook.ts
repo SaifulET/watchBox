@@ -17,6 +17,10 @@ export type RevenueCatEvent = {
   environment?: string;
   period_type?: string;
   cancel_reason?: string;
+  transaction_id?: string;
+  price?: unknown;
+  price_in_purchased_currency?: unknown;
+  currency?: string;
   transferred_from?: unknown;
   transferred_to?: unknown;
   subscriber_attributes?: unknown;
@@ -58,7 +62,6 @@ const numberValue = (value: unknown): number | undefined => {
 };
 
 export const extractRevenueCatEvent = (body: unknown): RevenueCatEvent | null => {
-  console.log("body", body);
   if (typeof body !== "object" || body === null) {
     return null;
   }
@@ -121,6 +124,20 @@ export const extractRevenueCatEvent = (body: unknown): RevenueCatEvent | null =>
   }
   if (cancelReason) {
     event.cancel_reason = cancelReason;
+  }
+  const transactionId = stringValue(source.transaction_id);
+  if (transactionId) {
+    event.transaction_id = transactionId;
+  }
+  if (source.price !== undefined && source.price !== null) {
+    event.price = source.price;
+  }
+  if (source.price_in_purchased_currency !== undefined && source.price_in_purchased_currency !== null) {
+    event.price_in_purchased_currency = source.price_in_purchased_currency;
+  }
+  const currency = stringValue(source.currency);
+  if (currency) {
+    event.currency = currency;
   }
   if (source.transferred_from !== undefined) {
     event.transferred_from = source.transferred_from;

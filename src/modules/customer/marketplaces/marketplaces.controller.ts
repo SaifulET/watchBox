@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { AuthenticationError } from "../../../common/errors/app-error.js";
 import { sendSuccess } from "../../../common/utils/api-response.js";
+import { DiscoveryService } from "../discovery/discovery.service.js";
 import type { MarketplaceService } from "./marketplaces.service.js";
 import {
   ebayAnalyticsQuerySchema,
@@ -21,11 +22,19 @@ const actorId = (req: Request): string => {
 };
 
 export class MarketplaceController {
+  private readonly discovery = new DiscoveryService();
+
   public constructor(private readonly service: MarketplaceService) {}
 
   public searchAll = async (req: Request, res: Response): Promise<void> => {
     const query = marketplaceAggregateSearchQuerySchema.parse(req.query);
-    sendSuccess(res, req.requestId, await this.service.searchAll(query));
+    const result = await this.service.searchAll(query);
+    if (req.auth?.audience === "customer" && result.query.text) {
+      await this.discovery
+        .recordRecentSearch(req.auth.id, result.query.text, query.brand, query.model)
+        .catch(() => undefined);
+    }
+    sendSuccess(res, req.requestId, result);
   };
 
   public searchEbay = async (req: Request, res: Response): Promise<void> => {

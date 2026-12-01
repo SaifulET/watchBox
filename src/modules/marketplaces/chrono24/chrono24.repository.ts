@@ -55,7 +55,7 @@ const searchFilter = (query: Chrono24SearchQuery): FilterQuery<Chrono24Listing> 
     if (typeof query.maxPrice === "number") {
       price.$lte = query.maxPrice;
     }
-    filter.price = price;
+    filter.price = mongoose.trusted(price);
   }
   if (query.condition) {
     filter.condition = regexFilter(query.condition);

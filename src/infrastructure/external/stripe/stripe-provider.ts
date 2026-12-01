@@ -1,4 +1,5 @@
 import { ConflictError, ExternalServiceError } from "../../../common/errors/app-error.js";
+import { getEnv } from "../../../config/env.js";
 import { getPaymentConfig } from "../../../config/payment.config.js";
 
 export type CheckoutSessionRequest = {
@@ -197,3 +198,15 @@ export class StripePaymentProvider implements PaymentProvider {
     return Object.fromEntries(Object.entries(metadata ?? {}).map(([key, value]) => [`subscription_data[metadata][${key}]`, value]));
   }
 }
+
+export const isLocalPaymentAllowed = (): boolean => getEnv().NODE_ENV !== "production";
+
+export const createPaymentProvider = (): PaymentProvider => {
+  if (getPaymentConfig().stripeSecretKey) {
+    return new StripePaymentProvider();
+  }
+  if (!isLocalPaymentAllowed()) {
+    throw new Error("STRIPE_SECRET_KEY is required in production; refusing to use the local mock payment provider.");
+  }
+  return new LocalPaymentProvider();
+};

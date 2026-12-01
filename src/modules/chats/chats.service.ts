@@ -364,7 +364,7 @@ export class ChatService {
     }
     const participant: ChatParticipant = { id: adminId, role: "admin" };
     await ChatConversationModel.updateOne(
-      { _id: chat._id, "participants.id": { $ne: adminId } },
+      { _id: chat._id, "participants.id": mongoose.trusted({ $ne: adminId }) },
       { $push: { participants: participant } }
     );
   }

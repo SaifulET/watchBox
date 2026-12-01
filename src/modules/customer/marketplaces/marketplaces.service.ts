@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { getMarketplaceConfig } from "../../../config/marketplace.config.js";
 import {
   AppError,
@@ -512,6 +513,31 @@ const localStoreAggregateItem = (record: LocalStoreRecord): LocalStoreListing =>
   updatedAt: record.updatedAt?.toISOString() ?? null
 });
 
+const sourceSkipped = (source: MarketplaceSource) => ({
+  source,
+  status: "skipped" as const,
+  total: 0,
+  count: 0,
+  items: [],
+  warnings: [`${source} was not requested in platforms.`]
+});
+
+const yearWithinRange = (
+  year: number | null | undefined,
+  range: { yearMin?: number | undefined; yearMax?: number | undefined }
+): boolean => {
+  if (typeof year !== "number" || !Number.isFinite(year)) {
+    return true;
+  }
+  if (typeof range.yearMin === "number" && year < range.yearMin) {
+    return false;
+  }
+  if (typeof range.yearMax === "number" && year > range.yearMax) {
+    return false;
+  }
+  return true;
+};
+
 const sourceFailure = (source: MarketplaceSource, error: unknown) => ({
   source,
   status: "error" as const,
@@ -624,44 +650,60 @@ export class MarketplaceService {
       ebayQuery.marketplaceId = query.marketplaceId;
     }
 
+    const requestedSources: MarketplaceSource[] = query.platforms ?? ["chrono24", "ebay", "local_store"];
+    const wants = (source: MarketplaceSource) => requestedSources.includes(source);
+    const yearRange = { yearMin: query.yearMin, yearMax: query.yearMax };
+
     const [chrono24, ebay, localStore] = await Promise.all([
-      this.chrono24.search(chrono24Query)
-        .then((result) => ({
-          source: "chrono24" as const,
-          status: "ok" as const,
-          total: result.total,
-          count: result.count,
-          page: result.page,
-          limit: result.limit,
-          cached: result.cached,
-          warnings: result.warnings,
-          items: result.items
-        }))
-        .catch((error: unknown) => sourceFailure("chrono24", error)),
-      this.searchEbay(ebayQuery)
-        .then((result) => ({
-          source: "ebay" as const,
-          status: "ok" as const,
-          total: result.total,
-          count: result.count,
-          environment: result.environment,
-          marketplaceId: result.marketplaceId,
-          ebayQuery: result.ebayQuery,
-          queryNormalization: result.queryNormalization,
-          warnings: result.warnings,
-          items: result.items.map((item) => ({ source: "ebay" as const, ...item }))
-        }))
-        .catch((error: unknown) => sourceFailure("ebay", error)),
-      this.searchLocalStore(query, queryText, localLimit)
-        .then((items) => ({
-          source: "local_store" as const,
-          status: "ok" as const,
-          total: items.length,
-          count: items.length,
-          warnings: [] as string[],
-          items
-        }))
-        .catch((error: unknown) => sourceFailure("local_store", error))
+      wants("chrono24")
+        ? this.chrono24.search(chrono24Query)
+            .then((result) => {
+              const filtered = result.items.filter((item) => yearWithinRange(item.year, yearRange));
+              return {
+                source: "chrono24" as const,
+                status: "ok" as const,
+                total: result.total,
+                count: filtered.length,
+                page: result.page,
+                limit: result.limit,
+                cached: result.cached,
+                warnings: result.warnings,
+                items: filtered
+              };
+            })
+            .catch((error: unknown) => sourceFailure("chrono24", error))
+        : Promise.resolve(sourceSkipped("chrono24")),
+      wants("ebay")
+        ? this.searchEbay(ebayQuery)
+            .then((result) => {
+              const filtered = result.items.filter((item) => yearWithinRange(item.productionYear, yearRange));
+              return {
+                source: "ebay" as const,
+                status: "ok" as const,
+                total: result.total,
+                count: filtered.length,
+                environment: result.environment,
+                marketplaceId: result.marketplaceId,
+                ebayQuery: result.ebayQuery,
+                queryNormalization: result.queryNormalization,
+                warnings: result.warnings,
+                items: filtered.map((item) => ({ source: "ebay" as const, ...item }))
+              };
+            })
+            .catch((error: unknown) => sourceFailure("ebay", error))
+        : Promise.resolve(sourceSkipped("ebay")),
+      wants("local_store")
+        ? this.searchLocalStore(query, queryText, localLimit)
+            .then((items) => ({
+              source: "local_store" as const,
+              status: "ok" as const,
+              total: items.length,
+              count: items.length,
+              warnings: [] as string[],
+              items
+            }))
+            .catch((error: unknown) => sourceFailure("local_store", error))
+        : Promise.resolve(sourceSkipped("local_store"))
     ]);
 
     const items = [
@@ -676,9 +718,12 @@ export class MarketplaceService {
         q: query.q ?? null,
         brand: query.brand ?? null,
         model: query.model ?? null,
-        reference: query.reference ?? null
+        reference: query.reference ?? null,
+        yearMin: query.yearMin ?? null,
+        yearMax: query.yearMax ?? null,
+        platforms: requestedSources
       },
-      sources: ["chrono24", "ebay", "local_store"],
+      sources: requestedSources,
       total: items.length,
       count: items.length,
       items,
@@ -763,10 +808,23 @@ export class MarketplaceService {
       filter.$and = clauses;
     }
     if (typeof query.minPrice === "number" || typeof query.maxPrice === "number") {
-      filter["data.price"] = {
+      filter["data.price"] = mongoose.trusted({
         ...(typeof query.minPrice === "number" ? { $gte: query.minPrice } : {}),
         ...(typeof query.maxPrice === "number" ? { $lte: query.maxPrice } : {})
-      };
+      });
+    }
+    const yearMin = query.yearMin ?? query.year;
+    const yearMax = query.yearMax ?? query.year;
+    if (typeof yearMin === "number" || typeof yearMax === "number") {
+      const range = (convert: (year: number) => number | string) =>
+        mongoose.trusted({
+          ...(typeof yearMin === "number" ? { $gte: convert(yearMin) } : {}),
+          ...(typeof yearMax === "number" ? { $lte: convert(yearMax) } : {})
+        });
+      clauses.push({
+        $or: [{ "data.year": range((year) => year) }, { "data.year": range((year) => String(year)) }]
+      });
+      filter.$and = clauses;
     }
 
     const records = await GeneratedApiRecordModel.find(filter)

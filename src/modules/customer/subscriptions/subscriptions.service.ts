@@ -9,8 +9,7 @@ import {
 import { getEnv } from "../../../config/env.js";
 import { getPaymentConfig } from "../../../config/payment.config.js";
 import {
-  LocalPaymentProvider,
-  StripePaymentProvider,
+  createPaymentProvider,
   type PaymentProvider
 } from "../../../infrastructure/external/stripe/stripe-provider.js";
 import { CustomerAccountModel } from "../auth/auth.model.js";
@@ -19,7 +18,13 @@ import {
   GeneratedApiRecordModel,
   type GeneratedApiRecordDocument
 } from "../../generated-api/generated-api.model.js";
-import type { ChangePlanInput, CheckoutInput, PortalInput } from "./subscriptions.validation.js";
+import type {
+  ChangePlanInput,
+  CheckoutInput,
+  CreateInvoiceInput,
+  InvoiceStatus,
+  PortalInput
+} from "./subscriptions.validation.js";
 import {
   extractRevenueCatEvent,
   mapRevenueCatEvent,
@@ -97,15 +102,59 @@ const serializeSubscription = (record: GeneratedApiRecordDocument | null) => {
   };
 };
 
+type InvoiceData = {
+  amount: number;
+  currency: string;
+  status: InvoiceStatus;
+  planName: string;
+  plan?: string | undefined;
+  invoiceUrl?: string | undefined;
+  provider: string;
+  transactionId?: string | undefined;
+  productId?: string | undefined;
+  periodStart?: string | undefined;
+  periodEnd?: string | undefined;
+};
+
+const planDisplayName = (plan: unknown): string | undefined =>
+  plan === "elite_collector" ? elitePlan.name : plan === "standard" ? standardPlan.name : undefined;
+
+const roundMoney = (value: number): number => Math.round(value * 100) / 100;
+
+const serializeInvoice = (record: GeneratedApiRecordDocument) => {
+  const data = record.data ?? {};
+  const invoiceUrl = stringValue(data.invoiceUrl);
+  return {
+    id: record._id.toString(),
+    amount: numberValue(data.amount) ?? 0,
+    currency: stringValue(data.currency) ?? "USD",
+    status: (stringValue(data.status) ?? record.status) as InvoiceStatus,
+    planName: stringValue(data.planName) ?? elitePlan.name,
+    createdAt: (record.createdAt ?? new Date()).toISOString(),
+    ...(invoiceUrl ? { invoiceUrl } : {}),
+    plan: stringValue(data.plan) ?? null,
+    provider: stringValue(data.provider) ?? null,
+    transactionId: stringValue(data.transactionId) ?? null,
+    productId: stringValue(data.productId) ?? null,
+    periodStart: stringValue(data.periodStart) ?? null,
+    periodEnd: stringValue(data.periodEnd) ?? null
+  };
+};
+
+const INVOICE_LIST_LIMIT = 200;
+
+const revenueCatPaidEventTypes = new Set([
+  "INITIAL_PURCHASE",
+  "RENEWAL",
+  "PRODUCT_CHANGE",
+  "NON_RENEWING_PURCHASE"
+]);
+
 export class SubscriptionsService {
   private readonly payments: PaymentProvider;
 
   public constructor(paymentProvider?: PaymentProvider) {
-    this.payments =
-      paymentProvider ??
-      (getPaymentConfig().stripeSecretKey
-        ? new StripePaymentProvider()
-        : new LocalPaymentProvider());
+    this.payments = paymentProvider ?? createPaymentProvider();
   }
 
   public plans() {
@@ -158,9 +207,8 @@ export class SubscriptionsService {
 
     const [monthlySearches, savedSearchesCount, savedWatchesCount, listingsCount] = await Promise.all([
       GeneratedApiRecordModel.countDocuments({
-        resource: mongoose.trusted({ $in: ["search-history", "saved-searches"] }),
+        resource: "search-history",
         ownerId: userId,
-        deletedAt: null,
         createdAt: mongoose.trusted({ $gte: periodStart, $lt: periodEnd })
       }),
       GeneratedApiRecordModel.countDocuments({
@@ -200,6 +248,61 @@ export class SubscriptionsService {
       savedWatchesCount,
       listingsCount
     };
+  }
+
+  public async listInvoices(userId: string) {
+    const records = await GeneratedApiRecordModel.find({
+      resource: "invoices",
+      ownerId: userId,
+      deletedAt: null
+    })
+      .sort({ createdAt: -1 })
+      .limit(INVOICE_LIST_LIMIT);
+    return records.map(serializeInvoice);
+  }
+
+  public async getInvoice(userId: string, invoiceId: string) {
+    if (!mongoose.isValidObjectId(invoiceId)) {
+      throw new ResourceNotFoundError("Invoice not found.");
+    }
+    const record = await GeneratedApiRecordModel.findOne({
+      _id: invoiceId,
+      resource: "invoices",
+      ownerId: userId,
+      deletedAt: null
+    });
+    if (!record) {
+      throw new ResourceNotFoundError("Invoice not found.");
+    }
+    return serializeInvoice(record);
+  }
+
+  public async createInvoice(userId: string, input: CreateInvoiceInput) {
+    const account = await CustomerAccountModel.findOne({ _id: userId, deletedAt: null }).select("_id");
+    if (!account) {
+      throw new ResourceNotFoundError("User not found.");
+    }
+    const subscription = await this.subscriptionForUser(userId);
+    const plan = input.plan ?? stringValue(subscription?.data.plan);
+    const result = await this.upsertInvoice(
+      userId,
+      {
+        amount: roundMoney(input.amount),
+        currency: input.currency,
+        status: input.status,
+        planName: input.planName ?? planDisplayName(plan) ?? elitePlan.name,
+        plan,
+        invoiceUrl: input.invoiceUrl,
+        provider: input.provider ?? "app",
+        transactionId: input.transactionId,
+        productId: input.productId,
+        periodStart: input.periodStart,
+        periodEnd: input.periodEnd
+      },
+      "customer",
+      false
+    );
+    return { invoice: serializeInvoice(result.record), created: result.created };
   }
 
   public async checkout(userId: string, input: CheckoutInput) {
@@ -474,6 +577,48 @@ export class SubscriptionsService {
       `customer-subscriptions.${type}`,
       paid ? "active" : "past_due"
     );
+    const invoiceId = stringValue(object.id);
+    const amountInMinorUnits = paid
+      ? (numberValue(object.amount_paid) ?? numberValue(object.total))
+      : (numberValue(object.amount_due) ?? numberValue(object.total));
+    if (invoiceId && amountInMinorUnits !== undefined) {
+      const period = this.stripeInvoicePeriod(object);
+      await this.upsertInvoice(
+        record.ownerId,
+        {
+          amount: roundMoney(amountInMinorUnits / 100),
+          currency: stringValue(object.currency)?.toUpperCase() ?? "USD",
+          status: paid ? "paid" : "failed",
+          planName: elitePlan.name,
+          plan: "elite_collector",
+          invoiceUrl: stringValue(object.hosted_invoice_url) ?? stringValue(object.invoice_pdf),
+          provider: "stripe",
+          transactionId: invoiceId,
+          periodStart: period.start,
+          periodEnd: period.end
+        },
+        "stripe",
+        true
+      );
+    }
+  }
+
+  private stripeInvoicePeriod(object: Record<string, unknown>): { start?: string; end?: string } {
+    const lines = object.lines;
+    const firstLine =
+      typeof lines === "object" && lines !== null && Array.isArray((lines as Record<string, unknown>).data)
+        ? ((lines as { data: unknown[] }).data[0] as Record<string, unknown> | undefined)
+        : undefined;
+    const period =
+      typeof firstLine?.period === "object" && firstLine.period !== null
+        ? (firstLine.period as Record<string, unknown>)
+        : undefined;
+    const start = this.stripeTimestamp(period?.start ?? object.period_start);
+    const end = this.stripeTimestamp(period?.end ?? object.period_end);
+    return {
+      ...(start ? { start } : {}),
+      ...(end ? { end } : {})
+    };
   }
 
   private async applyRevenueCatEvent(
@@ -502,7 +647,43 @@ export class SubscriptionsService {
       mapped.status,
       "revenuecat"
     );
+    await this.recordRevenueCatInvoice(userId, event);
     return { applied: true, userId };
+  }
+
+  private async recordRevenueCatInvoice(userId: string, event: RevenueCatEvent): Promise<void> {
+    const status: InvoiceStatus | undefined = revenueCatPaidEventTypes.has(event.type)
+      ? "paid"
+      : event.type === "BILLING_ISSUE"
+        ? "failed"
+        : undefined;
+    const amount = numberValue(event.price_in_purchased_currency) ?? numberValue(event.price);
+    if (!status || amount === undefined) {
+      return;
+    }
+    const currency =
+      event.price_in_purchased_currency !== undefined && event.currency
+        ? event.currency.toUpperCase()
+        : "USD";
+    const purchasedAt = numberValue(event.purchased_at_ms);
+    const expiresAt = numberValue(event.expiration_at_ms);
+    await this.upsertInvoice(
+      userId,
+      {
+        amount: roundMoney(Math.abs(amount)),
+        currency,
+        status,
+        planName: elitePlan.name,
+        plan: "elite_collector",
+        provider: event.store ? `revenuecat:${event.store.toLowerCase()}` : "revenuecat",
+        transactionId: status === "failed" ? (event.id ? `billing_issue_${event.id}` : undefined) : (event.transaction_id ?? event.id),
+        productId: event.product_id,
+        periodStart: purchasedAt ? new Date(purchasedAt).toISOString() : undefined,
+        periodEnd: expiresAt ? new Date(expiresAt).toISOString() : undefined
+      },
+      "revenuecat",
+      true
+    );
   }
 
   private async userIdFromRevenueCatEvent(event: RevenueCatEvent): Promise<string | undefined> {
@@ -566,6 +747,53 @@ export class SubscriptionsService {
       deletedAt: null
     }).select("ownerId");
     return record?.ownerId ?? undefined;
+  }
+
+  private async upsertInvoice(
+    userId: string,
+    invoice: InvoiceData,
+    actorType: "stripe" | "revenuecat" | "customer",
+    overwriteExisting: boolean
+  ): Promise<{ record: GeneratedApiRecordDocument; created: boolean }> {
+    const data = Object.fromEntries(
+      Object.entries(invoice).filter(([, value]) => value !== undefined)
+    ) as Record<string, unknown>;
+    const historyEntry = {
+      action: `invoices.${invoice.status}`,
+      actorId: userId,
+      actorType,
+      at: new Date(),
+      metadata: data
+    };
+    if (invoice.transactionId) {
+      const existing = await GeneratedApiRecordModel.findOne({
+        resource: "invoices",
+        ownerId: userId,
+        "scope.transactionId": invoice.transactionId,
+        deletedAt: null
+      });
+      if (existing) {
+        if (overwriteExisting) {
+          existing.data = { ...existing.data, ...data };
+          existing.status = invoice.status;
+          existing.history.push(historyEntry);
+          await existing.save();
+        }
+        return { record: existing, created: false };
+      }
+    }
+    const record = await GeneratedApiRecordModel.create({
+      resource: "invoices",
+      ownerId: userId,
+      scope: {
+        provider: invoice.provider,
+        ...(invoice.transactionId ? { transactionId: invoice.transactionId } : {})
+      },
+      data,
+      status: invoice.status,
+      history: [historyEntry]
+    });
+    return { record, created: true };
   }
 
   private subscriptionForUser(userId: string): Promise<GeneratedApiRecordDocument | null> {

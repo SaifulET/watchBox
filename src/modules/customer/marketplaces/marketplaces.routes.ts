@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { authenticate } from "../../../common/auth/authenticate.js";
+import { authenticate, authenticateOptional } from "../../../common/auth/authenticate.js";
 import { asyncHandler } from "../../../common/middleware/async-handler.js";
 import { validate } from "../../../common/middleware/validate.js";
 import { MarketplaceController } from "./marketplaces.controller.js";
@@ -24,7 +24,12 @@ export const createMarketplacesRouter = (dependencies: RouteDependencies = {}): 
 
   router.use("/chrono24", createChrono24Router({ redis: dependencies.redis }));
 
-  router.get("/search", validate({ query: marketplaceAggregateSearchQuerySchema }), asyncHandler(controller.searchAll));
+  router.get(
+    "/search",
+    authenticateOptional("customer"),
+    validate({ query: marketplaceAggregateSearchQuerySchema }),
+    asyncHandler(controller.searchAll)
+  );
   router.get("/ebay/search", validate({ query: ebaySearchQuerySchema }), asyncHandler(controller.searchEbay));
   router.post(
     "/ebay/search-by-location",

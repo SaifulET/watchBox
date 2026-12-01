@@ -4,11 +4,18 @@ import { z } from "zod";
 
 expand(loadDotenv());
 
-const optionalEnvString = z.preprocess((value) => (value === "" ? undefined : value), z.string().optional());
-const optionalEnvUrl = z.preprocess((value) => (value === "" ? undefined : value), z.string().url().optional());
-const optionalEnvEmail = z.preprocess((value) => (value === "" ? undefined : value), z.string().email().optional());
+const blankToUndefined = (value: unknown) => {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+};
+const optionalEnvString = z.preprocess(blankToUndefined, z.string().optional());
+const optionalEnvUrl = z.preprocess(blankToUndefined, z.string().url().optional());
+const optionalEnvEmail = z.preprocess(blankToUndefined, z.string().email().optional());
 const envBoolean = z.preprocess(
-  (value) => (typeof value === "string" ? ["1", "true", "yes"].includes(value.toLowerCase()) : value),
+  (value) => (typeof value === "string" ? ["1", "true", "yes"].includes(value.trim().toLowerCase()) : value),
   z.boolean()
 );
 
@@ -55,7 +62,7 @@ const envSchema = z.object({
   EBAY_DEFAULT_LOCATION_POSTAL_CODE: z.string().default("10001"),
   EBAY_DEFAULT_LOCATION_COUNTRY: z.string().default("US"),
   SCRAPINGBEE_API_KEY: optionalEnvString,
-  CHRONO24_BASE_URL: z.string().url().default("https://www.chrono24.com"),
+  CHRONO24_BASE_URL: z.string().trim().url().default("https://www.chrono24.com"),
   CHRONO24_COUNTRY_CODE: z.string().trim().min(2).max(2).default("us"),
   CHRONO24_RENDER_JS: envBoolean.default(true),
   CHRONO24_STEALTH_PROXY: envBoolean.default(true),
@@ -87,6 +94,14 @@ const envSchema = z.object({
   AI_QUERY_NORMALIZATION_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
   EBAY_SEARCH_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
   ENCRYPTION_KEY: z.string().min(32).default("dev-encryption-key-32-bytes-minimum")
+}).superRefine((env, context) => {
+  if (env.NODE_ENV === "production" && !env.STRIPE_SECRET_KEY) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["STRIPE_SECRET_KEY"],
+      message: "STRIPE_SECRET_KEY is required in production; the local mock payment provider is not allowed."
+    });
+  }
 });
 
 export type Env = z.infer<typeof envSchema>;

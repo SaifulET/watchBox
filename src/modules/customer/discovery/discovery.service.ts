@@ -19,6 +19,8 @@ const DEFAULT_WATCH_BRANDS = [
   "Hublot"
 ];
 
+const SEARCH_HISTORY_DEDUPE_WINDOW_MS = 2 * 60 * 1000;
+
 const stringField = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
 
@@ -265,6 +267,20 @@ export class DiscoveryService {
 
   public async recordRecentSearch(userId: string, query: string, brand?: string, model?: string) {
     const trimmed = query.trim();
+    const duplicate = await GeneratedApiRecordModel.findOne({
+      resource: "search-history",
+      ownerId: userId,
+      deletedAt: null,
+      "data.query": trimmed,
+      createdAt: mongoose.trusted({ $gte: new Date(Date.now() - SEARCH_HISTORY_DEDUPE_WINDOW_MS) })
+    }).sort({ createdAt: -1 });
+    if (duplicate) {
+      return {
+        id: duplicate._id.toString(),
+        query: trimmed,
+        createdAt: duplicate.createdAt?.toISOString() ?? new Date().toISOString()
+      };
+    }
     const record = await GeneratedApiRecordModel.create({
       resource: "search-history",
       ownerId: userId,

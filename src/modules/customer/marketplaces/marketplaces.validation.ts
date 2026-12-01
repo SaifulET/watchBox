@@ -8,6 +8,33 @@ export const ebaySearchQuerySchema = z.object({
 
 export type EbaySearchQuery = z.infer<typeof ebaySearchQuerySchema>;
 
+export type MarketplaceSearchPlatform = "chrono24" | "ebay" | "local_store";
+
+const platformAliases: Record<string, MarketplaceSearchPlatform> = {
+  chrono24: "chrono24",
+  chrono: "chrono24",
+  ebay: "ebay",
+  local: "local_store",
+  local_store: "local_store",
+  localstore: "local_store",
+  store: "local_store",
+  watchbox: "local_store",
+  marketplace: "local_store"
+};
+
+const platformsSchema = z.preprocess((value) => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  const rawValues = Array.isArray(value) ? value : [value];
+  return rawValues
+    .flatMap((entry) => (typeof entry === "string" ? entry.split(",") : []))
+    .map((entry) => entry.trim().toLowerCase().replace(/[\s-]+/g, "_"))
+    .filter((entry) => entry.length > 0);
+}, z.array(z.string().max(40)).max(10).optional());
+
+const maxSearchYear = new Date().getFullYear() + 1;
+
 export const marketplaceAggregateSearchQuerySchema = z
   .object({
     q: z.string().trim().min(1).max(160).optional(),
@@ -20,7 +47,10 @@ export const marketplaceAggregateSearchQuerySchema = z
     minPrice: z.coerce.number().nonnegative().optional(),
     maxPrice: z.coerce.number().nonnegative().optional(),
     condition: z.string().trim().min(1).max(80).optional(),
-    year: z.coerce.number().int().min(1800).max(new Date().getFullYear() + 1).optional(),
+    year: z.coerce.number().int().min(1800).max(maxSearchYear).optional(),
+    yearMin: z.coerce.number().int().min(1800).max(maxSearchYear).optional(),
+    yearMax: z.coerce.number().int().min(1800).max(maxSearchYear).optional(),
+    platforms: platformsSchema,
     country: z.string().trim().min(2).max(2).optional(),
     sort: z.enum(["relevance", "price_asc", "price_desc", "newest"]).optional(),
     refresh: z.coerce.boolean().default(false),
@@ -48,6 +78,21 @@ export const marketplaceAggregateSearchQuerySchema = z
         message: "Minimum price cannot be greater than maximum price."
       });
     }
+    if (typeof value.yearMin === "number" && typeof value.yearMax === "number" && value.yearMin > value.yearMax) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["yearMin"],
+        message: "Minimum year cannot be greater than maximum year."
+      });
+    }
+    const unknownPlatforms = (value.platforms ?? []).filter((platform) => !platformAliases[platform]);
+    if (unknownPlatforms.length > 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["platforms"],
+        message: `Unsupported platform(s): ${unknownPlatforms.join(", ")}. Use chrono24, ebay, or local_store.`
+      });
+    }
   })
   .transform((value) => ({
     q: value.q ?? value.query ?? value.keyword ?? value.search,
@@ -58,6 +103,17 @@ export const marketplaceAggregateSearchQuerySchema = z
     maxPrice: value.maxPrice,
     condition: value.condition,
     year: value.year,
+    yearMin: value.yearMin,
+    yearMax: value.yearMax,
+    platforms: value.platforms?.length
+      ? Array.from(
+          new Set(
+            value.platforms
+              .map((platform) => platformAliases[platform])
+              .filter((platform): platform is MarketplaceSearchPlatform => Boolean(platform))
+          )
+        )
+      : undefined,
     country: value.country,
     sort: value.sort,
     refresh: value.refresh,

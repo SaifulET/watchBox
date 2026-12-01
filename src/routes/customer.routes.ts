@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { authenticateOptional } from "../common/auth/authenticate.js";
 import { asyncHandler } from "../common/middleware/async-handler.js";
 import { validate } from "../common/middleware/validate.js";
 import { sendSuccess } from "../common/utils/api-response.js";
@@ -54,6 +55,7 @@ export const createCustomerRouter = (dependencies: RouteDependencies = {}): Rout
   const marketplaceController = new MarketplaceController(new MarketplaceService(dependencies.redis));
   router.get(
     "/search",
+    authenticateOptional("customer"),
     validate({ query: marketplaceAggregateSearchQuerySchema }),
     asyncHandler(marketplaceController.searchAll)
   );

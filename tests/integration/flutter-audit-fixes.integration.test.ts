@@ -6,6 +6,7 @@ import { io as createSocketClient } from "socket.io-client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
 import { getDatabaseConfig } from "../../src/config/database.config.js";
+import { getPaymentConfig } from "../../src/config/payment.config.js";
 import { resetEnvForTests } from "../../src/config/env.js";
 import { createLogger } from "../../src/common/utils/logger.js";
 import {
@@ -406,5 +407,234 @@ describe("Flutter audit fixes", () => {
     expect(afterDelete.body.data).toHaveLength(0);
 
     await request(app).get(`/api/v1/listings/${listingId}`).expect(404);
+  });
+
+  it("creates, lists, and reads subscription invoices scoped to the owner", async () => {
+    const user = await registerCustomer(app, "invoice@example.com", "Invoice");
+    const other = await registerCustomer(app, "invoice-other@example.com", "Other");
+
+    await request(app).get("/api/v1/subscriptions/invoices").expect(401);
+
+    const createRes = await request(app)
+      .post("/api/v1/subscriptions/invoices")
+      .set("Authorization", `Bearer ${user.token}`)
+      .send({
+        amount: "29.99",
+        currency: "usd",
+        status: "succeeded",
+        plan: "elite",
+        transactionId: "GPA.1234-5678",
+        invoiceUrl: "https://example.com/receipt/1"
+      })
+      .expect(201);
+    expect(createRes.body.data).toMatchObject({
+      amount: 29.99,
+      currency: "USD",
+      status: "paid",
+      planName: "Elite Collector",
+      invoiceUrl: "https://example.com/receipt/1"
+    });
+    expect(new Date(createRes.body.data.createdAt).toISOString()).toBe(createRes.body.data.createdAt);
+    const invoiceId = createRes.body.data.id as string;
+
+    const duplicateRes = await request(app)
+      .post("/api/v1/subscriptions/invoices")
+      .set("Authorization", `Bearer ${user.token}`)
+      .send({ amount: 29.99, status: "paid", transactionId: "GPA.1234-5678" })
+      .expect(200);
+    expect(duplicateRes.body.data.id).toBe(invoiceId);
+
+    await request(app)
+      .post("/api/v1/subscriptions/invoices")
+      .set("Authorization", `Bearer ${user.token}`)
+      .send({ amount: 29.99, status: "bogus" })
+      .expect(400);
+
+    const listRes = await request(app)
+      .get("/api/v1/subscriptions/invoices")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(listRes.body.data).toHaveLength(1);
+    expect(listRes.body.data[0].id).toBe(invoiceId);
+
+    const detailRes = await request(app)
+      .get(`/api/v1/subscriptions/invoices/${invoiceId}`)
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(detailRes.body.data.status).toBe("paid");
+
+    await request(app)
+      .get(`/api/v1/subscriptions/invoices/${invoiceId}`)
+      .set("Authorization", `Bearer ${other.token}`)
+      .expect(404);
+    await request(app)
+      .get("/api/v1/subscriptions/invoices/not-an-id")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(404);
+
+    const otherList = await request(app)
+      .get("/api/v1/subscription/invoices")
+      .set("Authorization", `Bearer ${other.token}`)
+      .expect(200);
+    expect(otherList.body.data).toHaveLength(0);
+  });
+
+  it("records invoices from RevenueCat purchase webhooks", async () => {
+    const user = await registerCustomer(app, "rc-invoice@example.com", "RcInvoice");
+    const webhookSecret = getPaymentConfig().revenuecatWebhookSecret;
+    await request(app)
+      .post("/api/v1/webhooks/revenuecat")
+      .set("Authorization", webhookSecret ? `Bearer ${webhookSecret}` : "")
+      .send({
+        event: {
+          id: "rc_evt_1",
+          type: "INITIAL_PURCHASE",
+          app_user_id: user.id,
+          product_id: "elite_monthly",
+          transaction_id: "rc_txn_1",
+          price: 29.99,
+          price_in_purchased_currency: 27.5,
+          currency: "EUR",
+          store: "PLAY_STORE",
+          purchased_at_ms: Date.now(),
+          expiration_at_ms: Date.now() + 30 * 24 * 60 * 60 * 1000
+        }
+      })
+      .expect(200);
+
+    const listRes = await request(app)
+      .get("/api/v1/subscriptions/invoices")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(listRes.body.data).toHaveLength(1);
+    expect(listRes.body.data[0]).toMatchObject({
+      amount: 27.5,
+      currency: "EUR",
+      status: "paid",
+      planName: "Elite Collector",
+      transactionId: "rc_txn_1"
+    });
+  });
+
+  it("counts only real searches toward the free quota and applies search filters", async () => {
+    const user = await registerCustomer(app, "quota@example.com", "Quota");
+    await GeneratedApiRecordModel.create([
+      { resource: "saved-searches", ownerId: user.id, status: "active", data: { query: "rolex" } },
+      { resource: "saved-searches", ownerId: user.id, status: "active", data: { query: "omega" } },
+      {
+        resource: "listings",
+        ownerId: user.id,
+        status: "active",
+        data: { title: "Rolex Submariner 2019", brand: "Rolex", price: 9000, year: "2019" }
+      },
+      {
+        resource: "listings",
+        ownerId: user.id,
+        status: "active",
+        data: { title: "Rolex Submariner 2005", brand: "Rolex", price: 7000, year: 2005 }
+      },
+      {
+        resource: "listings",
+        ownerId: user.id,
+        status: "active",
+        data: { title: "Rolex Submariner Budget", brand: "Rolex", price: 500, year: 2019 }
+      }
+    ]);
+
+    const before = await request(app)
+      .get("/api/v1/subscriptions/me/usage")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(before.body.data.searchesUsed).toBe(0);
+    expect(before.body.data.savedSearchesCount).toBe(2);
+
+    const searchRes = await request(app)
+      .get("/api/v1/search?q=rolex%20submariner&platforms=local&minPrice=1000&yearMin=2010&yearMax=2024")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(searchRes.body.data.sources).toEqual(["local_store"]);
+    expect(searchRes.body.data.chrono24.status).toBe("skipped");
+    expect(searchRes.body.data.ebay.status).toBe("skipped");
+    const localTitles = (searchRes.body.data.localStore.items as Array<{ title: string }>).map(
+      (item) => item.title
+    );
+    expect(localTitles).toEqual(["Rolex Submariner 2019"]);
+
+    await request(app)
+      .get("/api/v1/search?q=rolex%20submariner&platforms=local_store")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    await request(app).get("/api/v1/search?q=omega&platforms=local_store").expect(200);
+    await request(app)
+      .get("/api/v1/search?q=rolex&platforms=grailzee")
+      .expect(400);
+
+    const after = await request(app)
+      .get("/api/v1/subscriptions/me/usage")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(after.body.data.searchesUsed).toBe(1);
+    expect(after.body.data.searchesRemaining).toBe(4);
+
+    await request(app)
+      .delete("/api/v1/search/recent")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    const afterClear = await request(app)
+      .get("/api/v1/subscriptions/me/usage")
+      .set("Authorization", `Bearer ${user.token}`)
+      .expect(200);
+    expect(afterClear.body.data.searchesUsed).toBe(1);
+  });
+
+  it("never lets the client confirm a payment in production", async () => {
+    const buyer = await registerCustomer(app, "pay-guard@example.com", "PayGuard");
+    const listing = await GeneratedApiRecordModel.create({
+      resource: "listings",
+      ownerId: new mongoose.Types.ObjectId().toString(),
+      status: "active",
+      data: { title: "Guarded Watch", price: 1000 }
+    });
+    const order = await GeneratedApiRecordModel.create({
+      resource: "orders",
+      ownerId: buyer.id,
+      status: "pending_payment",
+      data: {
+        listingId: listing._id.toString(),
+        paymentProvider: "local",
+        paymentIntentId: "local_pi_guard"
+      }
+    });
+
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousStripeKey = process.env.STRIPE_SECRET_KEY;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.STRIPE_SECRET_KEY;
+      resetEnvForTests();
+      const { getEnv } = await import("../../src/config/env.js");
+      expect(() => getEnv()).toThrow(/STRIPE_SECRET_KEY is required in production/);
+
+      process.env.STRIPE_SECRET_KEY = "sk_test_guard_only";
+      resetEnvForTests();
+      const res = await request(app)
+        .post(`/api/v1/orders/${order._id.toString()}/confirm-payment`)
+        .set("Authorization", `Bearer ${buyer.token}`)
+        .send({ paymentIntentId: "local_pi_guard" });
+      expect(res.status).toBe(409);
+    } finally {
+      process.env.NODE_ENV = previousNodeEnv;
+      if (previousStripeKey === undefined) {
+        delete process.env.STRIPE_SECRET_KEY;
+      } else {
+        process.env.STRIPE_SECRET_KEY = previousStripeKey;
+      }
+      resetEnvForTests();
+    }
+
+    const listingAfter = await GeneratedApiRecordModel.findById(listing._id);
+    expect(listingAfter?.status).toBe("active");
+    const orderAfter = await GeneratedApiRecordModel.findById(order._id);
+    expect(orderAfter?.status).toBe("pending_payment");
   });
 });
