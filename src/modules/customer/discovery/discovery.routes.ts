@@ -27,6 +27,11 @@ export const createDiscoveryRouter = (): Router => {
 
   // Analytics
   router.get("/analytics/market-insights", optionalCustomerAuth, asyncHandler(controller.marketInsights));
+  router.get(
+    "/analytics/watch-models/:watchModelId/price-trend",
+    optionalCustomerAuth,
+    asyncHandler(controller.watchModelPriceTrend)
+  );
 
   return router;
 };
