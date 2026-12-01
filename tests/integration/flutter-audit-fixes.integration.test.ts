@@ -20,6 +20,7 @@ import { SocketRealtimeService } from "../../src/realtime/socket-realtime.servic
 process.env.STORAGE_PROVIDER = "local";
 process.env.EMAIL_PROVIDER = "local";
 process.env.AI_PROVIDER = "local";
+delete process.env.STRIPE_SECRET_KEY;
 resetEnvForTests();
 
 const registerCustomer = async (
@@ -165,14 +166,23 @@ describe("Flutter audit fixes", () => {
     expect(initialUsage.body.data.searchLimit).toBe(5);
     expect(initialUsage.body.data.unlimited).toBe(false);
 
-    const changeRes = await request(app)
+    const collectorRes = await request(app)
       .post("/api/v1/subscriptions/change-plan")
       .set("Authorization", `Bearer ${user.token}`)
-      .send({ plan: "collector", provider: "revenuecat", productId: "elite_monthly" })
+      .send({ planId: "collector", provider: "revenuecat", productId: "collector_monthly" })
       .expect(200);
-    expect(changeRes.body.data.plan).toBe("elite_collector");
-    expect(changeRes.body.data.tier).toBe("paid");
-    expect(changeRes.body.data.isPaid).toBe(true);
+    expect(collectorRes.body.data.plan).toBe("collector");
+    expect(collectorRes.body.data.tier).toBe("collector");
+    expect(collectorRes.body.data.isPaid).toBe(true);
+
+    const paidRes = await request(app)
+      .post("/api/v1/subscriptions/change-plan")
+      .set("Authorization", `Bearer ${user.token}`)
+      .send({ planId: "paid", provider: "revenuecat", productId: "elite_monthly" })
+      .expect(200);
+    expect(paidRes.body.data.plan).toBe("elite_collector");
+    expect(paidRes.body.data.tier).toBe("paid");
+    expect(paidRes.body.data.isPaid).toBe(true);
 
     const meRes = await request(app)
       .get("/api/v1/subscriptions/me")
@@ -188,8 +198,17 @@ describe("Flutter audit fixes", () => {
     expect(paidUsage.body.data.unlimited).toBe(true);
     expect(paidUsage.body.data.searchLimit).toBeNull();
 
+    const freeRes = await request(app)
+      .post("/api/v1/subscriptions/change-plan")
+      .set("Authorization", `Bearer ${user.token}`)
+      .send({ planId: "free" })
+      .expect(200);
+    expect(freeRes.body.data.plan).toBe("standard");
+    expect(freeRes.body.data.tier).toBe("free");
+    expect(freeRes.body.data.isPaid).toBe(false);
+
     const plansRes = await request(app).get("/api/v1/subscriptions/plans").expect(200);
-    expect(plansRes.body.data.plans).toHaveLength(2);
+    expect(plansRes.body.data.plans).toHaveLength(3);
   });
 
   it("serves real DB-backed discovery, search helpers, and market insights", async () => {
@@ -636,5 +655,89 @@ describe("Flutter audit fixes", () => {
     expect(listingAfter?.status).toBe("active");
     const orderAfter = await GeneratedApiRecordModel.findById(order._id);
     expect(orderAfter?.status).toBe("pending_payment");
+  });
+
+  it("serves trader-collection, trader listings, watch-model price-trend, and order-backed listing status", async () => {
+    const sellerA = await registerCustomer(app, "trader-a@example.com", "TraderA");
+    const sellerB = await registerCustomer(app, "trader-b@example.com", "TraderB");
+    const buyer = await registerCustomer(app, "buyer-spec@example.com", "BuyerSpec");
+
+    const older = await GeneratedApiRecordModel.create({
+      resource: "listings",
+      ownerId: sellerA.id,
+      status: "active",
+      data: {
+        brand: "Rolex",
+        model: "Submariner",
+        title: "Rolex Submariner 2020",
+        referenceNumber: "126610LN",
+        price: 12000,
+        currency: "USD",
+        year: 2020,
+        condition: "Excellent"
+      },
+      createdAt: new Date("2025-01-01T00:00:00Z")
+    });
+    const newer = await GeneratedApiRecordModel.create({
+      resource: "listings",
+      ownerId: sellerB.id,
+      status: "active",
+      data: {
+        brand: "Rolex",
+        model: "Submariner",
+        title: "Rolex Submariner 2024",
+        referenceNumber: "126610LN",
+        price: 13500,
+        currency: "USD",
+        year: 2024,
+        condition: "New"
+      },
+      createdAt: new Date("2025-06-01T00:00:00Z")
+    });
+
+    const traderColRes = await request(app).get("/api/v1/trader-collection").expect(200);
+    expect(traderColRes.body.data).toHaveLength(2);
+    expect(traderColRes.body.data[0]).toHaveProperty("data.brand", "Rolex");
+    expect(traderColRes.body.data[0]).toHaveProperty("owner.id");
+
+    const sellerAListingsRes = await request(app)
+      .get(`/api/v1/traders/${sellerA.id}/listings`)
+      .expect(200);
+    expect(sellerAListingsRes.body.data).toHaveLength(1);
+    expect(sellerAListingsRes.body.data[0].id).toBe(older._id.toString());
+
+    const trendRes = await request(app)
+      .get("/api/v1/analytics/watch-models/rolex-submariner/price-trend")
+      .expect(200);
+    expect(trendRes.body.data).toEqual([12000, 13500]);
+
+    const orderRes = await request(app)
+      .post("/api/v1/orders")
+      .set("Authorization", `Bearer ${buyer.token}`)
+      .send({ listingId: newer._id.toString(), quantity: 1 })
+      .expect(201);
+    const orderId = orderRes.body.data.order.id as string;
+
+    const intentRes = await request(app)
+      .post(`/api/v1/orders/${orderId}/payment-intent`)
+      .set("Authorization", `Bearer ${buyer.token}`)
+      .send({})
+      .expect(200);
+    expect(intentRes.body.data.paymentIntent.clientSecret).toBeTruthy();
+
+    await request(app)
+      .post(`/api/v1/orders/${orderId}/confirm-payment`)
+      .set("Authorization", `Bearer ${buyer.token}`)
+      .send({ paymentIntentId: intentRes.body.data.paymentIntent.id })
+      .expect(200);
+
+    const statusRes = await request(app)
+      .get(`/api/v1/listings/${newer._id.toString()}/status`)
+      .set("Authorization", `Bearer ${buyer.token}`)
+      .expect(200);
+    expect(statusRes.body.data.paymentStatus).toBe("paid");
+    expect(statusRes.body.data.listingStatus).toBe("sold");
+    expect(statusRes.body.data.productStatus).toBe("sold");
+    expect(statusRes.body.data.orderId).toBe(orderId);
   });
 });

@@ -110,6 +110,8 @@ services:
     container_name: watchbox-worker
     restart: unless-stopped
     command: ["node", "dist/src/workers/run.js"]
+    healthcheck:
+      disable: true
     environment:
       <<: *watchbox-env
     depends_on:

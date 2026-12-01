@@ -57,6 +57,20 @@ const elitePlan = {
   ]
 };
 
+const collectorPlan = {
+  id: "collector",
+  name: "Collector",
+  price: 14.99,
+  currency: "USD",
+  interval: "month",
+  features: [
+    "Unlimited Reference Searches",
+    "All Time Historical Indexing",
+    "Market Sparklines & Trends",
+    "Watch Price Alerts"
+  ]
+};
+
 const standardPlan = {
   id: "standard",
   name: "Standard",
@@ -77,13 +91,28 @@ const numberValue = (value: unknown): number | undefined => {
 const FREE_MONTHLY_SEARCH_LIMIT = 5;
 
 const serializeSubscription = (record: GeneratedApiRecordDocument | null) => {
-  const plan = record?.data.plan === "elite_collector" ? "elite_collector" : "standard";
+  const rawPlan = record?.data.plan;
+  const plan =
+    rawPlan === "elite_collector"
+      ? "elite_collector"
+      : rawPlan === "collector"
+        ? "collector"
+        : "standard";
   const status = record?.status ?? "active";
-  const isPaid = plan === "elite_collector" && !["expired", "canceled", "cancelled"].includes(status);
+  const isPaid =
+    (plan === "elite_collector" || plan === "collector") &&
+    !["expired", "canceled", "cancelled"].includes(status);
+  const planName =
+    plan === "elite_collector"
+      ? elitePlan.name
+      : plan === "collector"
+        ? collectorPlan.name
+        : standardPlan.name;
+  const tier = !isPaid ? "free" : plan === "collector" ? "collector" : "paid";
   return {
     plan,
-    planName: plan === "elite_collector" ? "Elite Collector" : "Standard",
-    tier: isPaid ? "paid" : "free",
+    planName,
+    tier,
     isPaid,
     status,
     provider:
@@ -117,7 +146,13 @@ type InvoiceData = {
 };
 
 const planDisplayName = (plan: unknown): string | undefined =>
-  plan === "elite_collector" ? elitePlan.name : plan === "standard" ? standardPlan.name : undefined;
+  plan === "elite_collector"
+    ? elitePlan.name
+    : plan === "collector"
+      ? collectorPlan.name
+      : plan === "standard"
+        ? standardPlan.name
+        : undefined;
 
 const roundMoney = (value: number): number => Math.round(value * 100) / 100;
 
@@ -160,7 +195,7 @@ export class SubscriptionsService {
   public plans() {
     return {
       currentDefault: "standard",
-      plans: [standardPlan, elitePlan]
+      plans: [standardPlan, collectorPlan, elitePlan]
     };
   }
 

@@ -74,6 +74,9 @@ const alreadyImplemented = (path: string): boolean =>
   path === "/api/v1/recommendations/for-you" ||
   path === "/api/v1/recommendations/trending" ||
   path === "/api/v1/analytics/market-insights" ||
+  path === "/api/v1/analytics/watch-models/:watchModelId/price-trend" ||
+  path === "/api/v1/trader-collection" ||
+  path === "/api/v1/traders/:traderId/listings" ||
   path === "/api/v1/subscriptions/plans" ||
   path === "/api/v1/subscriptions/me" ||
   path === "/api/v1/subscriptions/me/usage" ||

@@ -69,7 +69,7 @@ const normalizeTier = (value: unknown): DashboardUser["plan"] | null => {
   if (normalized === "elite" || normalized === "elite_collector") {
     return "ELITE";
   }
-  if (normalized === "premium") {
+  if (normalized === "premium" || normalized === "collector") {
     return "PREMIUM";
   }
   if (normalized === "free" || normalized === "standard") {

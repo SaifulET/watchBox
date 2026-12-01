@@ -105,4 +105,9 @@ export class DiscoveryController {
     if (reference) filters.reference = reference;
     sendSuccess(res, req.requestId, await this.service.marketInsights(filters));
   };
+
+  public watchModelPriceTrend = async (req: Request, res: Response): Promise<void> => {
+    const watchModelId = String(req.params.watchModelId ?? "");
+    sendSuccess(res, req.requestId, await this.service.watchModelPriceTrend(watchModelId));
+  };
 }
