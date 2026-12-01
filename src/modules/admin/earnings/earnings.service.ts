@@ -105,7 +105,7 @@ const subscriptionLabel = (plan: unknown): EarningsTransaction["subscription"] =
   if (["elite", "elite_collector", "legacy", "enterprise"].includes(normalized)) {
     return "Legacy";
   }
-  if (["pro", "premium"].includes(normalized)) {
+  if (["pro", "premium", "collector"].includes(normalized)) {
     return "Pro";
   }
   return "Basic";

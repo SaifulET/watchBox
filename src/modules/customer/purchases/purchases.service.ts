@@ -132,53 +132,74 @@ export class PurchasesService {
 
   public async productPaymentStatus(userId: string, productId: string) {
     const listing = await this.requireListing(productId);
-    const productPayment = await GeneratedApiRecordModel.findOne({
-      resource: "product-payments",
-      ownerId: userId,
-      deletedAt: null,
-      "scope.listingId": listing._id.toString()
-    }).sort({ createdAt: -1 });
-    const purchaseId = productPayment?._id.toString() ?? null;
-    const paymentRecord = purchaseId
+    const listingId = listing._id.toString();
+    const [productPayment, order] = await Promise.all([
+      GeneratedApiRecordModel.findOne({
+        resource: "product-payments",
+        ownerId: userId,
+        deletedAt: null,
+        "scope.listingId": listingId
+      }).sort({ createdAt: -1 }),
+      GeneratedApiRecordModel.findOne({
+        resource: "orders",
+        ownerId: userId,
+        deletedAt: null,
+        "scope.listingId": listingId
+      }).sort({ createdAt: -1 })
+    ]);
+
+    const useOrder =
+      Boolean(order) &&
+      (!productPayment ||
+        (order!.updatedAt?.getTime() ?? order!.createdAt?.getTime() ?? 0) >=
+          (productPayment.updatedAt?.getTime() ?? productPayment.createdAt?.getTime() ?? 0));
+    const activeRecord = useOrder ? order : productPayment;
+    const purchaseId = !useOrder ? (productPayment?._id.toString() ?? null) : null;
+    const orderId = useOrder ? (order?._id.toString() ?? null) : null;
+
+    const paymentRecord = activeRecord
       ? await GeneratedApiRecordModel.findOne({
           resource: "payment-intent",
           ownerId: userId,
           deletedAt: null,
-          "scope.purchaseId": purchaseId
+          ...(useOrder
+            ? { "scope.orderId": activeRecord._id.toString() }
+            : { "scope.purchaseId": activeRecord._id.toString() })
         }).sort({ createdAt: -1 })
       : null;
 
     return {
-      productId: listing._id.toString(),
+      productId: listingId,
       productStatus: listing.status,
-      listingStatus: stringValue(listing.data.listingStatus) ?? null,
+      listingStatus: stringValue(listing.data.listingStatus) ?? listing.status,
       purchaseStatus: stringValue(listing.data.purchaseStatus) ?? null,
       purchaseId,
+      orderId,
       paymentStatus:
-        stringValue(productPayment?.data.paymentStatus) ??
+        stringValue(activeRecord?.data.paymentStatus) ??
         stringValue(paymentRecord?.data.status) ??
-        productPayment?.status ??
+        activeRecord?.status ??
         paymentRecord?.status ??
         null,
       paymentIntentId:
-        stringValue(productPayment?.data.paymentIntentId) ??
+        stringValue(activeRecord?.data.paymentIntentId) ??
         stringValue(paymentRecord?.data.paymentIntentId) ??
         null,
       paymentProvider:
-        stringValue(productPayment?.data.paymentProvider) ??
+        stringValue(activeRecord?.data.paymentProvider) ??
         stringValue(paymentRecord?.data.provider) ??
         null,
-      fulfillmentStatus: stringValue(productPayment?.data.fulfillmentStatus) ?? null,
+      fulfillmentStatus: stringValue(activeRecord?.data.fulfillmentStatus) ?? null,
       amount:
-        numberValue(productPayment?.data.total) ??
+        numberValue(activeRecord?.data.total) ??
         numberValue(paymentRecord?.data.amount) ??
         null,
       currency:
-        stringValue(productPayment?.data.currency)?.toUpperCase() ??
+        stringValue(activeRecord?.data.currency)?.toUpperCase() ??
         stringValue(paymentRecord?.data.currency)?.toUpperCase() ??
         null,
-      paidAt: stringValue(productPayment?.data.paidAt) ?? null,
-      updatedAt: productPayment?.updatedAt.toISOString() ?? listing.updatedAt.toISOString()
+      paidAt: stringValue(activeRecord?.data.paidAt) ?? null,
+      updatedAt: activeRecord?.updatedAt.toISOString() ?? listing.updatedAt.toISOString()
     };
   }
 

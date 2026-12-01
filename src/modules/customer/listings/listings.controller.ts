@@ -79,6 +79,41 @@ export class ListingsController {
       });
     };
 
+  public listTraderCollection = async (req: Request, res: Response): Promise<void> => {
+    const query = req.query as Record<string, unknown>;
+    const result = await this.service.listListings(
+      query,
+      undefined,
+      typeof query.status === "string" && query.status.trim() ? query.status : "active"
+    );
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      meta: {
+        ...buildMeta(req.requestId),
+        ...result.meta
+      }
+    });
+  };
+
+  public listByTrader = async (req: Request, res: Response): Promise<void> => {
+    const sellerId = req.params.sellerId ?? req.params.traderId ?? "";
+    const query = req.query as Record<string, unknown>;
+    const result = await this.service.listListings(
+      query,
+      sellerId,
+      typeof query.status === "string" && query.status.trim() ? query.status : "active"
+    );
+    res.status(200).json({
+      success: true,
+      data: result.items,
+      meta: {
+        ...buildMeta(req.requestId),
+        ...result.meta
+      }
+    });
+  };
+
   public getById = async (req: Request, res: Response): Promise<void> => {
     sendSuccess(res, req.requestId, await this.service.getListingById(req.params.listingId ?? ""));
   };
