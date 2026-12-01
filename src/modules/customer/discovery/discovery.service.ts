@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { GeneratedApiRecordModel, type GeneratedApiRecordDocument } from "../../generated-api/generated-api.model.js";
+import { Chrono24PriceSnapshotModel } from "../../marketplaces/chrono24/models/chrono24-price-snapshot.model.js";
 
 const DEFAULT_WATCH_BRANDS = [
   "Rolex",
@@ -659,5 +660,100 @@ export class DiscoveryService {
         .map(([condition, count]) => ({ condition, count })),
       generatedAt: new Date().toISOString()
     };
+  }
+
+  public async watchModelPriceTrend(rawWatchModelId: string): Promise<number[]> {
+    let decoded = rawWatchModelId.trim();
+    try {
+      decoded = decodeURIComponent(decoded).trim();
+    } catch {
+      // keep raw value if not percent-encoded
+    }
+    if (!decoded) {
+      return [];
+    }
+
+    let targetBrand: string | undefined;
+    let targetModel: string | undefined;
+    let targetRef: string | undefined;
+
+    if (mongoose.isValidObjectId(decoded)) {
+      const listing = await GeneratedApiRecordModel.findOne({
+        _id: decoded,
+        resource: "listings",
+        deletedAt: null
+      });
+      if (listing) {
+        targetBrand = stringField(listing.data?.brand);
+        targetModel = stringField(listing.data?.model);
+        targetRef = stringField(listing.data?.referenceNumber) ?? stringField(listing.data?.reference);
+      }
+    }
+
+    const tokens = [
+      ...(targetBrand ? [targetBrand] : []),
+      ...(targetModel ? [targetModel] : []),
+      ...(targetRef ? [targetRef] : []),
+      ...(!targetBrand && !targetModel && !targetRef ? decoded.split(/[-_\s/]+/) : [])
+    ]
+      .map((token) => token.trim().toLowerCase())
+      .filter((token) => token.length >= 2);
+
+    const uniqueTokens = [...new Set(tokens)];
+    if (uniqueTokens.length === 0) {
+      return [];
+    }
+
+    const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tokenClauses = (fields: string[]) =>
+      uniqueTokens.map((token) => {
+        const pattern = new RegExp(escapeRegex(token), "i");
+        return { $or: fields.map((field) => ({ [field]: pattern })) };
+      });
+
+    const [snapshots, listings] = await Promise.all([
+      Chrono24PriceSnapshotModel.find({
+        $and: tokenClauses(["brand", "model", "reference"])
+      })
+        .sort({ capturedAt: 1 })
+        .limit(120)
+        .lean(),
+      GeneratedApiRecordModel.find({
+        resource: "listings",
+        deletedAt: null,
+        $and: tokenClauses([
+          "data.brand",
+          "data.model",
+          "data.title",
+          "data.referenceNumber",
+          "data.reference"
+        ])
+      })
+        .sort({ createdAt: 1 })
+        .limit(120)
+    ]);
+
+    const points: Array<{ time: number; price: number }> = [];
+    for (const snap of snapshots) {
+      const price = numberField(snap.price);
+      if (price !== undefined && price > 0) {
+        points.push({
+          time: snap.capturedAt ? new Date(snap.capturedAt).getTime() : 0,
+          price: Math.round(price * 100) / 100
+        });
+      }
+    }
+    for (const listing of listings) {
+      const price = numberField(listing.data?.price);
+      if (price !== undefined && price > 0) {
+        points.push({
+          time: listing.createdAt ? listing.createdAt.getTime() : 0,
+          price: Math.round(price * 100) / 100
+        });
+      }
+    }
+
+    points.sort((a, b) => a.time - b.time);
+    return points.slice(-60).map((point) => point.price);
   }
 }

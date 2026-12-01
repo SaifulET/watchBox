@@ -50,3 +50,14 @@ export const createMyListingsRouter = (): Router => {
 
   return router;
 };
+
+export const createTraderCollectionRouter = (): Router => {
+  const router = Router();
+  const controller = new ListingsController(new ListingsService());
+  const optionalCustomerAuth = authenticateOptional("customer");
+
+  router.get("/trader-collection", optionalCustomerAuth, asyncHandler(controller.listTraderCollection));
+  router.get("/traders/:sellerId/listings", optionalCustomerAuth, asyncHandler(controller.listByTrader));
+
+  return router;
+};

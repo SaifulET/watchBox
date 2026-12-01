@@ -20,7 +20,11 @@ export const portalSchema = z
 
 export type PortalInput = z.infer<typeof portalSchema>;
 
-const normalizePlanName = (value: unknown): "standard" | "elite_collector" | undefined => {
+export const subscriptionPlans = ["standard", "collector", "elite_collector"] as const;
+
+export type SubscriptionPlan = (typeof subscriptionPlans)[number];
+
+const normalizePlanName = (value: unknown): SubscriptionPlan | undefined => {
   if (typeof value !== "string") {
     return undefined;
   }
@@ -28,9 +32,10 @@ const normalizePlanName = (value: unknown): "standard" | "elite_collector" | und
   if (["standard", "free", "basic", "starter"].includes(normalized)) {
     return "standard";
   }
-  if (
-    ["elite_collector", "elite", "collector", "paid", "pro", "premium", "plus"].includes(normalized)
-  ) {
+  if (normalized === "collector") {
+    return "collector";
+  }
+  if (["elite_collector", "elite", "paid", "pro", "premium", "plus"].includes(normalized)) {
     return "elite_collector";
   }
   return undefined;
@@ -73,7 +78,7 @@ export const changePlanSchema = z.preprocess(
     };
   },
   z.object({
-    plan: z.enum(["standard", "elite_collector"]),
+    plan: z.enum(subscriptionPlans),
     provider: z.string().trim().min(1).max(40).optional(),
     revenuecatAppUserId: z.string().trim().min(1).max(200).optional(),
     revenuecatProductId: z.string().trim().min(1).max(200).optional(),
@@ -155,7 +160,7 @@ export const createInvoiceSchema = z.preprocess(
       .default("USD"),
     status: z.enum(invoiceStatuses).default("paid"),
     planName: z.string().trim().min(1).max(120).optional(),
-    plan: z.enum(["standard", "elite_collector"]).optional(),
+    plan: z.enum(subscriptionPlans).optional(),
     invoiceUrl: z.string().trim().url().max(2000).optional(),
     provider: z.string().trim().min(1).max(40).optional(),
     transactionId: z.string().trim().min(1).max(200).optional(),
